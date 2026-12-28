@@ -313,13 +313,13 @@ dependencies:
     - name: espressif/esp_lcd_touch_cst816s
       version: ^1
     source:
-      path: common\hw_init
+      path: common/hw_init
       type: local
     version: 1.0.0
   idf:
     source:
       type: idf
-    version: 6.0.1
+    version: 6.1.1
   lvgl/lvgl:
     component_hash: 184e532558c1c45fefed631f3e235423d22582aafb4630f3e8885c35281a49ae
     dependencies: []
