@@ -16,6 +16,11 @@
 #define SNIPER_TOP_MIN 88
 #define SNIPER_X_SPAN 152
 #define SNIPER_Y_SPAN 513
+#if LV_COLOR_DEPTH == 16
+#define PREPARED_COLOR_FORMAT LV_COLOR_FORMAT_RGB565
+#else
+#define PREPARED_COLOR_FORMAT LV_COLOR_FORMAT_XRGB8888
+#endif
 
 static const char *TAG = "reveal_view";
 static const char *const prompts[] = {
@@ -35,6 +40,7 @@ static lv_obj_t *s_back_button;
 static lv_obj_t *s_back_label;
 static const lv_font_t *s_countdown_font;
 static void (*s_return_cb)(void);
+static lv_draw_buf_t *s_prepared[REVEAL_ASSET_PORTRAIT + 1];
 
 static uint64_t now_ms(void)
 {
@@ -50,6 +56,63 @@ static const char *asset_path(reveal_asset_t asset)
     case REVEAL_ASSET_PORTRAIT: return APP_ASSET_REVEAL_PORTRAIT;
     default: return NULL;
     }
+}
+
+const void *reveal_view_asset_src(reveal_asset_t asset)
+{
+    if (asset > REVEAL_ASSET_NONE && asset <= REVEAL_ASSET_PORTRAIT &&
+        s_prepared[asset] != NULL) {
+        return (const void *)s_prepared[asset];
+    }
+    return asset_path(asset);
+}
+
+static bool asset_prepare_eligible(reveal_asset_t asset)
+{
+    return asset == REVEAL_ASSET_HALF || asset == REVEAL_ASSET_CHEST ||
+           asset == REVEAL_ASSET_HEAD;
+}
+
+static void prepare_fullscreen_asset(reveal_asset_t asset)
+{
+    if (!s_root || !asset_prepare_eligible(asset) || s_prepared[asset] != NULL) {
+        return;
+    }
+    const char *path = asset_path(asset);
+    lv_image_header_t header;
+    if (lv_image_decoder_get_info(path, &header) != LV_RESULT_OK ||
+        header.w == 0 || header.h == 0) {
+        return;
+    }
+
+    lv_draw_buf_t *buf = lv_draw_buf_create(VIEW_W, VIEW_H, PREPARED_COLOR_FORMAT, 0);
+    if (!buf) {
+        return;
+    }
+
+    lv_obj_t *canvas = lv_obj_create(s_root);
+    lv_obj_remove_style_all(canvas);
+    lv_obj_clear_flag(canvas, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(canvas, 0, 0);
+    lv_obj_set_size(canvas, VIEW_W, VIEW_H);
+    lv_obj_set_style_bg_color(canvas, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(canvas, LV_OPA_COVER, 0);
+
+    lv_obj_t *image = lv_image_create(canvas);
+    lv_image_set_src(image, path);
+    lv_obj_set_pos(image, 0, 0);
+    lv_obj_set_size(image, VIEW_W, VIEW_H);
+    lv_image_set_inner_align(image, LV_IMAGE_ALIGN_STRETCH);
+    lv_obj_clear_flag(image, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(image, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_result_t result = lv_snapshot_take_to_draw_buf(canvas, PREPARED_COLOR_FORMAT, buf);
+    lv_obj_delete(canvas);
+    if (result != LV_RESULT_OK) {
+        lv_draw_buf_destroy(buf);
+        return;
+    }
+    s_prepared[asset] = buf;
 }
 
 static bool asset_available(reveal_asset_t asset)
@@ -106,12 +169,12 @@ static bool show_image(reveal_asset_t asset)
 {
     if (asset != s_loaded_asset) {
         lv_image_header_t header;
-        const char *path = asset_path(asset);
-        if (lv_image_decoder_get_info(path, &header) != LV_RESULT_OK ||
+        const void *src = reveal_view_asset_src(asset);
+        if (lv_image_decoder_get_info(src, &header) != LV_RESULT_OK ||
             header.w == 0 || header.h == 0) {
             return false;
         }
-        lv_image_set_src(s_image, path);
+        lv_image_set_src(s_image, src);
         if (asset == REVEAL_ASSET_PORTRAIT) {
             lv_obj_set_size(s_image, SNIPER_W, SNIPER_H);
             lv_image_set_inner_align(s_image, LV_IMAGE_ALIGN_STRETCH);
@@ -174,6 +237,9 @@ static void render_frame(reveal_frame_t frame)
         break;
     case REVEAL_PHASE_PROMPT:
         show_message(prompts[frame.stage], app_assets_font_26());
+        if (s_flow.mode == REVEAL_MODE_LIGHT) {
+            prepare_fullscreen_asset(frame.stage == 1 ? REVEAL_ASSET_CHEST : REVEAL_ASSET_HEAD);
+        }
         break;
     case REVEAL_PHASE_COUNTDOWN:
         lv_obj_set_style_text_font(s_message, s_countdown_font, 0);
@@ -307,6 +373,9 @@ void reveal_view_open(lv_obj_t *parent, reveal_mode_t mode, void (*return_cb)(vo
         }
     }
     render_frame(reveal_flow_frame(&s_flow, now_ms()));
+    if (mode != REVEAL_MODE_SNIPER) {
+        prepare_fullscreen_asset(REVEAL_ASSET_HALF);
+    }
 }
 
 void reveal_view_close(void)

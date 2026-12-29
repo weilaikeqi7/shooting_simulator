@@ -1,5 +1,7 @@
 #include "pc_sim.h"
 #include "assets_init.h"
+#include "chest_target_image.h"
+#include "reveal_view.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -51,12 +53,26 @@ static lv_obj_t *find_label(lv_obj_t *obj,const char *text,bool exact)
 }
 static lv_obj_t *label(const char *text) { return find_label(lv_scr_act(),text,true); }
 static bool has(const char *text) { return find_label(lv_scr_act(),text,false)!=NULL; }
+static const void *resolved_image_src(const char *src)
+{
+    if(!src) return NULL;
+    if(!strcmp(src,APP_ASSET_REVEAL_HALF)) return reveal_view_asset_src(REVEAL_ASSET_HALF);
+    if(!strcmp(src,APP_ASSET_REVEAL_CHEST)) return reveal_view_asset_src(REVEAL_ASSET_CHEST);
+    if(!strcmp(src,APP_ASSET_REVEAL_HEAD)) return reveal_view_asset_src(REVEAL_ASSET_HEAD);
+    return src;
+}
 static lv_obj_t *find_image(lv_obj_t *obj,const char *src)
 {
     if(lv_obj_has_flag(obj,LV_OBJ_FLAG_HIDDEN)) return NULL;
     if(lv_obj_check_type(obj,&lv_image_class)) {
         const void *s=lv_image_get_src(obj);
-        if(s && lv_image_src_get_type(s)==LV_IMAGE_SRC_FILE && (!src || !strcmp(s,src))) return obj;
+        if(s) {
+            lv_image_src_t type=lv_image_src_get_type(s);
+            const void *want=resolved_image_src(src);
+            if(!src ? type==LV_IMAGE_SRC_FILE :
+               s==want || (type==LV_IMAGE_SRC_FILE&&lv_image_src_get_type(want)==LV_IMAGE_SRC_FILE&&!strcmp(s,want)))
+                return obj;
+        }
     }
     for(unsigned i=0;i<lv_obj_get_child_count(obj);i++) {
         lv_obj_t *found=find_image(lv_obj_get_child(obj,i),src);
@@ -72,19 +88,6 @@ static bool reveal_fullscreen_image(lv_obj_t *obj)
     lv_image_header_t header={0};
     const void *src=lv_image_get_src(obj);
     return src&&lv_image_decoder_get_info(src,&header)==LV_RESULT_OK&&header.h>=header.w;
-}
-static lv_obj_t *find_variable_image(lv_obj_t *obj)
-{
-    if(lv_obj_has_flag(obj,LV_OBJ_FLAG_HIDDEN)) return NULL;
-    if(lv_obj_check_type(obj,&lv_image_class)) {
-        const void *s=lv_image_get_src(obj);
-        if(s && lv_image_src_get_type(s)==LV_IMAGE_SRC_VARIABLE) return obj;
-    }
-    for(unsigned i=0;i<lv_obj_get_child_count(obj);i++) {
-        lv_obj_t *found=find_variable_image(lv_obj_get_child(obj,i));
-        if(found) return found;
-    }
-    return NULL;
 }
 static lv_area_t bounds(lv_obj_t *obj)
 {
@@ -227,11 +230,13 @@ static int w03(void)
     pc_pointer(340,200,true); pc_pointer(370,230,true); pc_pointer(370,230,false);
     c=bounds(ring); CHECK(abs((c.x1+c.x2)/2-370)<=1);
     key(O); CHECK(label("联动瞄准"));
-    lv_obj_t *target_image=find_variable_image(lv_scr_act()); CHECK(target_image);
+    lv_obj_t *target_image=image(CHEST_TARGET_IMAGE_SRC); CHECK(target_image);
     lv_obj_t *target=lv_obj_get_parent(target_image);
     CHECK(lv_obj_get_width(target)==450&&lv_obj_get_height(target)==450);
     lv_area_t ta=bounds(target);
     CHECK(ta.x1>=0&&ta.y1>=0&&ta.x2<800&&ta.y2<480);
+    pc_refresh();
+    CHECK(pc_pixel(25,0)==0xffffff);
     lv_area_t before=bounds(image("A:front_sight.png")); key(RIGHT);
     lv_area_t after=bounds(image("A:front_sight.png")); CHECK(after.x1-before.x1==4);
     CHECK(pc_screenshot("W03_aim_linked.png")); key(ESC); CHECK(main_menu()); return 0;
@@ -326,7 +331,9 @@ static int w05(void)
                 CHECK(label(stage==1?"向2号地线前进":"向3号地线前进"));
                 at(start,begin[stage]+21); CHECK(label("20"));
             }
-            at(start,begin[stage]+durations[stage]-21); CHECK(label("1"));
+            at(start,begin[stage]+durations[stage]-1021); CHECK(label("2"));
+            at(start,begin[stage]+durations[stage]-1000+21); CHECK(label("1"));
+            at(start,begin[stage]+durations[stage]-1); CHECK(label("1"));
             const char *asset=mode?light_assets[stage]:APP_ASSET_REVEAL_HALF;
             uint32_t show=begin[stage]+durations[stage];
             for(unsigned cycle=0;cycle<5;cycle++) {

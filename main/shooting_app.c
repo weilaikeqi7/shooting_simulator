@@ -571,7 +571,7 @@ static lv_obj_t *create_aim_chest_target_obj(lv_obj_t *parent)
     lv_obj_set_style_pad_all(target, 0, 0);
 
     lv_obj_t *image = lv_image_create(target);
-    lv_image_set_src(image, chest_calibration_image_src());
+    lv_image_set_src(image, CHEST_TARGET_IMAGE_SRC);
     lv_image_set_pivot(image, 0, 0);
     lv_image_set_scale(image, AIM_TARGET_SCALE);
     lv_obj_set_pos(image, 0, 0);
