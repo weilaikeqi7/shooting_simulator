@@ -113,7 +113,8 @@ esp_err_t hw_lcd_init(esp_lcd_panel_handle_t *panel_handle, esp_lcd_panel_io_han
             },
         },
         .flags.fb_in_psram = 1,
-        .num_fbs = esp_lv_adapter_get_required_frame_buffer_count(tear_avoid_mode, rotation),
+        /* Runtime rotation needs a third panel buffer for LVGL render/output ring. */
+        .num_fbs = 3,
         .bounce_buffer_size_px = HW_LCD_H_RES * HW_LCD_BOUNCE_BUFFER_HEIGHT,
     };
     ESP_ERROR_CHECK(esp_lcd_new_rgb_panel(&panel_conf, &s_panel_handle));

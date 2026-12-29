@@ -1,7 +1,9 @@
 #include "remote_hid.h"
+#include "motion_flow.h"
 
 #include <inttypes.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +19,7 @@
 #include "esp_hid_gap.h"
 #include "esp_hidh.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_lv_adapter.h"
 #include "nvs_flash.h"
 
@@ -39,6 +42,8 @@ static const char *TAG = "remote_hid";
 #define LOOKBON_MAX_SERVICES         6
 #define LOOKBON_MAX_NOTIFY_CHARS     8
 #define INVALID_HANDLE               0
+#define REMOTE_KEY_HOLD_DELAY_MS     15
+#define REMOTE_KEY_REPEAT_MS         30
 
 #if CONFIG_BT_BLE_ENABLED && !CONFIG_BT_NIMBLE_ENABLED
 typedef struct {
@@ -59,11 +64,47 @@ typedef struct {
 static const uint8_t s_remote_bda[6] = {0x68, 0xC4, 0x92, 0x10, 0xA3, 0x66};
 
 static QueueHandle_t s_key_queue;
+typedef struct {
+    uint32_t key;
+    uint64_t pressed_ms;
+    bool confirm_edge;
+} queued_key_t;
+
+static motion_confirm_gate_t s_confirm_gate;
+static void (*s_motion_confirm_handler)(uint64_t pressed_ms);
+static bool s_motion_exit_guard;
+static uint64_t s_motion_exit_ms;
 static lv_indev_t *s_keypad_indev;
 static lv_group_t *s_keypad_group;
 static uint32_t s_last_key = LV_KEY_ENTER;
+static bool s_keypad_pressed;
+static atomic_uint_least32_t s_joystick_key;
 static bool s_connected;
 static bool s_connecting;
+
+#if APP_ENABLE_DEVICE_VERIFY
+esp_err_t remote_hid_test_inject_key(uint32_t key, bool confirm_edge)
+{
+    if (!s_key_queue) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    queued_key_t event = {
+        .key = key,
+        .pressed_ms = (uint64_t)esp_timer_get_time() / 1000U,
+        .confirm_edge = confirm_edge,
+    };
+    if (xQueueSend(s_key_queue, &event, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    return ESP_OK;
+}
+
+void remote_hid_test_set_joystick(uint32_t key)
+{
+    atomic_store_explicit(&s_joystick_key, key, memory_order_relaxed);
+}
+#endif
 
 #if CONFIG_BT_BLE_ENABLED && !CONFIG_BT_NIMBLE_ENABLED
 static esp_gatt_if_t s_gattc_if = ESP_GATT_IF_NONE;
@@ -86,19 +127,84 @@ static bool remote_bda_matches(const uint8_t bda[6])
     return memcmp(bda, s_remote_bda, sizeof(s_remote_bda)) == 0;
 }
 
+static bool is_confirm_key(uint32_t key)
+{
+    return key == REMOTE_KEY_LOOKBON_BTN_O || key == LV_KEY_ENTER;
+}
+
+static bool is_joystick_key(uint32_t key)
+{
+    return key == REMOTE_KEY_LOOKBON_JOY_UP ||
+           key == REMOTE_KEY_LOOKBON_JOY_DOWN ||
+           key == REMOTE_KEY_LOOKBON_JOY_LEFT ||
+           key == REMOTE_KEY_LOOKBON_JOY_RIGHT;
+}
+
+void remote_hid_set_motion_confirm_handler(void (*handler)(uint64_t pressed_ms))
+{
+    if (s_motion_confirm_handler && !handler) {
+        s_motion_exit_guard = true;
+        s_motion_exit_ms = (uint64_t)esp_timer_get_time() / 1000U;
+    }
+    s_motion_confirm_handler = handler;
+}
+
 static void keypad_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
 
-    uint32_t key;
-    if (s_key_queue && xQueueReceive(s_key_queue, &key, 0) == pdTRUE) {
-        s_last_key = key;
-        data->key = key;
-        data->state = LV_INDEV_STATE_PRESSED;
-    } else {
+    queued_key_t event;
+    bool has_event = s_key_queue && xQueuePeek(s_key_queue, &event, 0) == pdTRUE;
+    if (has_event && s_motion_confirm_handler && is_confirm_key(event.key)) {
+        (void)xQueueReceive(s_key_queue, &event, 0);
+        s_keypad_pressed = false;
+        if (event.confirm_edge) {
+            s_motion_confirm_handler(event.pressed_ms);
+        }
         data->key = s_last_key;
         data->state = LV_INDEV_STATE_RELEASED;
+        return;
     }
+    if (has_event && s_motion_exit_guard && is_confirm_key(event.key)) {
+        if (!event.confirm_edge || event.pressed_ms <= s_motion_exit_ms) {
+            (void)xQueueReceive(s_key_queue, &event, 0);
+            s_keypad_pressed = false;
+            data->key = s_last_key;
+            data->state = LV_INDEV_STATE_RELEASED;
+            return;
+        }
+        s_motion_exit_guard = false;
+    }
+
+    uint32_t held_key = (uint32_t)atomic_load_explicit(&s_joystick_key, memory_order_relaxed);
+    uint32_t desired_key = held_key;
+    bool consume_event = false;
+    if (has_event) {
+        desired_key = event.key;
+        consume_event = true;
+    }
+
+    if (desired_key == 0) {
+        s_keypad_pressed = false;
+        data->key = s_last_key;
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+
+    if (s_keypad_pressed && desired_key != s_last_key) {
+        s_keypad_pressed = false;
+        data->key = s_last_key;
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+
+    if (consume_event) {
+        (void)xQueueReceive(s_key_queue, &event, 0);
+    }
+    s_last_key = desired_key;
+    s_keypad_pressed = true;
+    data->key = desired_key;
+    data->state = LV_INDEV_STATE_PRESSED;
 }
 
 static void register_lvgl_keypad(lv_display_t *disp)
@@ -122,6 +228,8 @@ static void register_lvgl_keypad(lv_display_t *disp)
     lv_indev_set_read_cb(s_keypad_indev, keypad_read_cb);
     lv_indev_set_display(s_keypad_indev, disp);
     lv_indev_set_group(s_keypad_indev, s_keypad_group);
+    lv_indev_set_long_press_time(s_keypad_indev, REMOTE_KEY_HOLD_DELAY_MS);
+    lv_indev_set_long_press_repeat_time(s_keypad_indev, REMOTE_KEY_REPEAT_MS);
 
     esp_lv_adapter_unlock();
 }
@@ -170,16 +278,21 @@ static const char *lv_key_name(uint32_t key)
     }
 }
 
-static void queue_lvgl_key(uint32_t key)
+static void queue_lvgl_key(uint32_t key, bool confirm_edge)
 {
     if (!s_key_queue) {
         return;
     }
 
-    if (xQueueSend(s_key_queue, &key, 0) != pdTRUE) {
-        uint32_t dropped = 0;
+    queued_key_t event = {
+        .key = key,
+        .pressed_ms = (uint64_t)esp_timer_get_time() / 1000U,
+        .confirm_edge = confirm_edge,
+    };
+    if (xQueueSend(s_key_queue, &event, 0) != pdTRUE) {
+        queued_key_t dropped;
         (void)xQueueReceive(s_key_queue, &dropped, 0);
-        (void)xQueueSend(s_key_queue, &key, 0);
+        (void)xQueueSend(s_key_queue, &event, 0);
     }
 
     ESP_LOGD(TAG, "Remote key -> LVGL %s", lv_key_name(key));
@@ -328,6 +441,8 @@ static void uuid_to_str(const esp_bt_uuid_t *uuid, char *out, size_t out_len)
 
 static void reset_lookbon_gatt_state(void)
 {
+    atomic_store_explicit(&s_joystick_key, 0, memory_order_relaxed);
+    s_confirm_gate = (motion_confirm_gate_t) { 0 };
     s_conn_id = 0xffff;
     s_service_count = 0;
     s_notify_char_count = 0;
@@ -537,8 +652,29 @@ static void handle_lookbon_notify(uint16_t handle, const uint8_t *data, uint16_t
     ESP_LOGD(TAG, "LOOKBON RX handle:%u len:%u %s", handle, len, is_notify ? "notify" : "indicate");
 
     uint32_t key = 0;
+    uint64_t now_ms = (uint64_t)esp_timer_get_time() / 1000U;
     if (decode_remote_key(data, len, &key)) {
-        queue_lvgl_key(key);
+        if (is_joystick_key(key)) {
+            atomic_store_explicit(&s_joystick_key, key, memory_order_relaxed);
+        } else {
+            bool edge = motion_confirm_gate_report(&s_confirm_gate, handle,
+                                                   is_confirm_key(key), now_ms);
+            queue_lvgl_key(key, edge);
+        }
+    } else {
+        bool neutral = len > 0;
+        for (uint16_t i = 0; i < len; i++) {
+            if (data[i] != 0x00 && data[i] != 0xd0) {
+                neutral = false;
+                break;
+            }
+        }
+        if (neutral || len == 1) {
+            atomic_store_explicit(&s_joystick_key, 0, memory_order_relaxed);
+        }
+        if (neutral) {
+            s_confirm_gate = (motion_confirm_gate_t) { 0 };
+        }
     }
 }
 
@@ -759,8 +895,9 @@ esp_err_t remote_hid_start(lv_display_t *disp)
     ESP_LOGE(TAG, "Bluetooth BLE is disabled. Enable CONFIG_BT_ENABLED and CONFIG_BT_BLE_ENABLED.");
     return ESP_ERR_NOT_SUPPORTED;
 #else
+    atomic_store_explicit(&s_joystick_key, 0, memory_order_relaxed);
     if (!s_key_queue) {
-        s_key_queue = xQueueCreate(REMOTE_KEY_QUEUE_LEN, sizeof(uint32_t));
+        s_key_queue = xQueueCreate(REMOTE_KEY_QUEUE_LEN, sizeof(queued_key_t));
         if (!s_key_queue) {
             return ESP_ERR_NO_MEM;
         }

@@ -8,3 +8,11 @@
 #ifndef APP_ENABLE_COLOR_TEST
 #define APP_ENABLE_COLOR_TEST 0
 #endif
+
+/**
+ * APP_ENABLE_DEVICE_VERIFY：仅测试固件启用的串口截图、按键与指针注入通道。
+ * 默认关闭，不改变发布固件的界面和输入路径。
+ */
+#ifndef APP_ENABLE_DEVICE_VERIFY
+#define APP_ENABLE_DEVICE_VERIFY 0
+#endif

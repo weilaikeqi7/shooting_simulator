@@ -37,6 +37,8 @@ sdkconfig.old
 **/components/.idf/
 # For modern ESP-IDF component manager
 managed_components/
+pc_sim/tools/
+pc_sim/out/
 # If ESP-IDF tools are installed/referenced locally to the project
 .espressif/
 

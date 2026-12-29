@@ -22,6 +22,9 @@
 #include "remote_hid.h"
 #include "assets_init.h"
 #include "shooting_app.h"
+#if APP_ENABLE_DEVICE_VERIFY
+#include "device_verify.h"
+#endif
 #if APP_ENABLE_COLOR_TEST
 #include "driver/gpio.h"
 #include "iot_button.h"
@@ -234,7 +237,7 @@ void app_main()
     esp_lv_adapter_tear_avoid_mode_t tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT_MIPI_DSI;
     ESP_LOGI(TAG, "Selected LCD interface: MIPI DSI");
 #elif CONFIG_EXAMPLE_LCD_INTERFACE_RGB
-    esp_lv_adapter_tear_avoid_mode_t tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT_RGB;
+    esp_lv_adapter_tear_avoid_mode_t tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_DOUBLE_DIRECT;
     ESP_LOGI(TAG, "Selected LCD interface: RGB");
 #else
     esp_lv_adapter_tear_avoid_mode_t tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT;
@@ -272,8 +275,9 @@ void app_main()
                                                          display_panel, display_io_handle, HW_LCD_H_RES, HW_LCD_V_RES, rotation);
 #endif
 #if CONFIG_EXAMPLE_LCD_INTERFACE_RGB
-    /* Keep the RGB partial draw buffer out of internal RAM. */
+    /* RGB uses panel frame buffers; keep any fallback draw buffer in PSRAM. */
     display_config.profile.use_psram = true;
+    display_config.tear_avoid_mode = tear_avoid_mode;
 #endif
 
     lv_display_t *disp = esp_lv_adapter_register_display(&display_config);
@@ -352,6 +356,13 @@ void app_main()
         log_heap_checkpoint("after shooting UI");
         esp_lv_adapter_unlock();
     }
+
+#if APP_ENABLE_DEVICE_VERIFY
+    esp_err_t verify_ret = device_verify_start(disp);
+    if (verify_ret != ESP_OK) {
+        ESP_LOGE(TAG, "Device verification channel disabled: %s", esp_err_to_name(verify_ret));
+    }
+#endif
 
 #if APP_ENABLE_COLOR_TEST
     /* GPIO0：乐鑫 espressif/button，单击在 Widgets 与纯色测试界面之间切换 */

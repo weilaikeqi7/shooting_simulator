@@ -27,6 +27,8 @@ static lv_font_t *s_font_14;
 static lv_font_t *s_font_20;
 static lv_font_t *s_font_24;
 static lv_font_t *s_font_26;
+static lv_font_t *s_countdown_font;
+static lv_font_t *s_score_font;
 
 static esp_err_t init_mmap_assets(void)
 {
@@ -151,4 +153,22 @@ const lv_font_t *app_assets_font_24(void)
 const lv_font_t *app_assets_font_26(void)
 {
     return s_font_26 ? s_font_26 : &lv_font_montserrat_26;
+}
+
+const lv_font_t *app_assets_countdown_font(void)
+{
+    if (!s_countdown_font &&
+        create_font(&s_countdown_font, APP_COUNTDOWN_FONT_SIZE) != ESP_OK) {
+        return NULL;
+    }
+    return s_countdown_font;
+}
+
+const lv_font_t *app_assets_score_font(void)
+{
+    if (!s_score_font &&
+        create_font(&s_score_font, APP_SCORE_FONT_SIZE) != ESP_OK) {
+        return NULL;
+    }
+    return s_score_font;
 }
