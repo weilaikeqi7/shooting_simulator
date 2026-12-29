@@ -49,13 +49,15 @@ if(EXISTS "${esp_lvgl_adapter_display_manager}")
     )
     # Runtime rotation for function 5's vertical 480x800 mode. The managed
     # component is ignored by git, so apply the tracked snippet idempotently.
-    string(FIND "${adapter_display_manager_patched}" "display_manager_set_rotation(" adapter_rotation_pos)
-    if(adapter_rotation_pos EQUAL -1)
-        file(READ "${CMAKE_CURRENT_LIST_DIR}/../patches/esp_lvgl_adapter_0.5.0/display_manager_set_rotation.c.inc"
-            adapter_rotation_impl)
-        string(REPLACE "\r\n" "\n" adapter_rotation_impl "${adapter_rotation_impl}")
-        string(APPEND adapter_display_manager_patched "\n${adapter_rotation_impl}")
+    set(adapter_rotation_patch "${CMAKE_CURRENT_LIST_DIR}/../patches/esp_lvgl_adapter_0.5.0/display_manager_set_rotation.c.inc")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${adapter_rotation_patch}")
+    string(FIND "${adapter_display_manager_patched}" "\nesp_err_t display_manager_set_rotation(" adapter_rotation_pos)
+    if(NOT adapter_rotation_pos EQUAL -1)
+        string(SUBSTRING "${adapter_display_manager_patched}" 0 ${adapter_rotation_pos} adapter_display_manager_patched)
     endif()
+    file(READ "${adapter_rotation_patch}" adapter_rotation_impl)
+    string(REPLACE "\r\n" "\n" adapter_rotation_impl "${adapter_rotation_impl}")
+    string(APPEND adapter_display_manager_patched "\n${adapter_rotation_impl}")
     if(NOT adapter_display_manager_patched STREQUAL adapter_display_manager_src)
         file(WRITE "${esp_lvgl_adapter_display_manager}" "${adapter_display_manager_patched}")
     endif()
@@ -187,6 +189,8 @@ set(esp_lvgl_adapter_bridge_v9
     "${PROJECT_DIR}/managed_components/espressif__esp_lvgl_adapter/src/display/bridge/v9/lvgl_bridge_v9.c")
 if(EXISTS "${esp_lvgl_adapter_bridge_v9}")
     file(READ "${esp_lvgl_adapter_bridge_v9}" adapter_bridge_src)
+    string(REPLACE "\r\n" "\n" adapter_bridge_src "${adapter_bridge_src}")
+    set(adapter_bridge_patched "${adapter_bridge_src}")
     string(FIND "${adapter_bridge_src}" "APP_DEVICE_VERIFY_NOTE_FRAME(disp" adapter_verify_hook_pos)
     if(adapter_verify_hook_pos EQUAL -1)
         string(REPLACE
@@ -201,6 +205,25 @@ if(EXISTS "${esp_lvgl_adapter_bridge_v9}")
             adapter_bridge_patched
             "${adapter_bridge_hook_decl}"
         )
+    endif()
+    string(FIND "${adapter_bridge_patched}" "display_bridge_v9_get_presented_buffer(" adapter_front_buffer_pos)
+    if(adapter_front_buffer_pos EQUAL -1)
+        string(REPLACE "        APP_DEVICE_VERIFY_NOTE_FRAME(disp, color_map);\n" "" adapter_bridge_patched "${adapter_bridge_patched}")
+        string(REPLACE
+            "        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);\n    }\n\n    display_manager_flush_ready(disp);"
+            "        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);\n        impl->disp_fb = color_map;\n        APP_DEVICE_VERIFY_NOTE_FRAME(disp, color_map);\n    }\n\n    display_manager_flush_ready(disp);"
+            adapter_bridge_patched "${adapter_bridge_patched}")
+        string(REPLACE
+            "    /* Unregister old VSYNC callbacks before updating panel */"
+            "    const bool rotation_changed = impl->cfg.base.profile.rotation != cfg->base.profile.rotation;\n\n    /* Unregister old VSYNC callbacks before updating panel */"
+            adapter_bridge_patched "${adapter_bridge_patched}")
+        string(REPLACE
+            "    /* Re-register VSYNC callbacks for new panel */"
+            "    if (rotation_changed && cfg->base.profile.rotation == ESP_LV_ADAPTER_ROTATE_0) {\n        impl->disp_fb = cfg->frame_buffers[1];\n    }\n\n    /* Re-register VSYNC callbacks for new panel */"
+            adapter_bridge_patched "${adapter_bridge_patched}")
+        string(APPEND adapter_bridge_patched "\n#if LVGL_VERSION_MAJOR >= 9\nvoid *display_bridge_v9_get_presented_buffer(esp_lv_adapter_display_bridge_t *bridge)\n{\n    esp_lv_adapter_display_bridge_v9_t *impl = (esp_lv_adapter_display_bridge_v9_t *)bridge;\n    return impl->disp_fb ? impl->disp_fb : impl->cfg.frame_buffers[0];\n}\n#endif\n")
+    endif()
+    if(NOT adapter_bridge_patched STREQUAL adapter_bridge_src)
         file(WRITE "${esp_lvgl_adapter_bridge_v9}" "${adapter_bridge_patched}")
     endif()
 endif()

@@ -6,6 +6,7 @@ esp_err_t display_manager_set_rotation(lv_display_t *disp,
     (void)rotation;
     return ESP_ERR_NOT_SUPPORTED;
 #else
+    extern void *display_bridge_v9_get_presented_buffer(esp_lv_adapter_display_bridge_t *bridge);
     ESP_RETURN_ON_FALSE(disp, ESP_ERR_INVALID_ARG, TAG, "Invalid display handle");
     ESP_RETURN_ON_FALSE(rotation == ESP_LV_ADAPTER_ROTATE_0 ||
                         rotation == ESP_LV_ADAPTER_ROTATE_90 ||
@@ -40,12 +41,26 @@ esp_err_t display_manager_set_rotation(lv_display_t *disp,
     }
 
     const esp_lv_adapter_rotation_t old_rotation = node->cfg.base.profile.rotation;
+    void *old_buffers[3] = { node->cfg.frame_buffers[0], node->cfg.frame_buffers[1],
+                            node->cfg.frame_buffers[2] };
+    void *front = display_bridge_v9_get_presented_buffer(node->bridge);
+    ESP_RETURN_ON_FALSE(front == old_buffers[0] || front == old_buffers[1] || front == old_buffers[2],
+                        ESP_ERR_INVALID_STATE, TAG, "Displayed framebuffer unknown");
+    node->cfg.frame_buffers[1] = front;
+    unsigned spare_index = 0;
+    for (unsigned index = 0; index < 3; index++) {
+        if (old_buffers[index] != front) {
+            node->cfg.frame_buffers[spare_index] = old_buffers[index];
+            spare_index = 2;
+        }
+    }
     node->cfg.base.profile.rotation = rotation;
 
     if (node->bridge->update_panel) {
         ret = node->bridge->update_panel(node->bridge, &node->cfg);
         if (ret != ESP_OK) {
             node->cfg.base.profile.rotation = old_rotation;
+            memcpy(node->cfg.frame_buffers, old_buffers, sizeof(old_buffers));
             (void)node->bridge->update_panel(node->bridge, &node->cfg);
             return ret;
         }
@@ -63,8 +78,7 @@ esp_err_t display_manager_set_rotation(lv_display_t *disp,
                                   ? node->cfg.base.profile.hor_res
                                   : node->cfg.base.profile.ver_res);
 
-    ESP_RETURN_ON_FALSE(display_manager_rebind_panel_draw_buffers(node),
-                        ESP_ERR_INVALID_STATE, TAG, "Failed to bind panel draw buffers");
+    lv_ll_clear(&disp->sync_areas);
     ret = display_manager_rebind_draw_buffers(disp);
     ESP_RETURN_ON_ERROR(ret, TAG, "Failed to rebind LVGL draw buffers");
 
